@@ -1,0 +1,157 @@
+C:\Users\Nishant Raj\OneDrive\Desktop\magicpin\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  from starlette.testclient import TestClient as TestClient  # noqa
+COMPOSER=groq MODEL=openai/gpt-oss-120b TIMEOUT=6.0s
+
+=== PROACTIVE PATH: 25 seed triggers, one fresh tick each ===
+
+[research_digest] category=dentists send_as=vera cta=open_ended tick=2.20s
+  merchant=Dr. Meera's Dental Clinic customer=-
+  BODY: Dr. Meera, ek recent JIDA Oct 2026 digest (p.14, ID d_2026W17_jida_fluoride) shows 3‑month fluoride varnish recall outperforms 6‑month for high‑risk adult caries. Curious for the full summary?
+  RATIONALE: Shares the digest insight with citation and invites the full summary.
+
+[regulation_change] category=dentists send_as=vera cta=binary_yes_no tick=1.52s
+  merchant=Dr. Meera's Dental Clinic customer=-
+  BODY: Dr. Meera, DCI ने item d_2026W17_dci_radiograph के लिए compliance deadline 2026-12-15 तय किया है. क्या आप एक short checklist चाहते हैं?
+  RATIONALE: Flags the regulatory deadline and offers a checklist as the next step.
+
+[recall_due] category=dentists send_as=merchant_on_behalf cta=binary_yes_no tick=1.59s
+  merchant=Dr. Meera's Dental Clinic customer=c_001_priya_for_m001
+  BODY: Hi Priya, आपका 6‑month cleaning due है (last visit 12 May). क्या हम Wed 5 Nov, 6pm slot बुक कर दें? Reply Yes/No.
+  RATIONALE: Reminds Priya of her due cleaning and proposes a specific appointment slot as a binary CTA.
+
+[perf_dip] category=dentists send_as=vera cta=open_ended tick=2.84s
+  merchant=Bharat Dental Care customer=-
+  BODY: Dr. Bharat, aapke calls pichhle hafte -0.5% gire – 30 din me 4 calls (980 views). Isse patient bookings kam ho sakti hain. Thoda ad copy tweak, jaise fluoride varnish ya implant highlight karna, call volume badha sakta hai. Want the fix list?
+  RATIONALE: Leads with the call dip metric, notes business impact, and offers a fix list with an open-ended CTA.
+
+[renewal_due] category=dentists send_as=vera cta=binary_yes_no tick=1.63s
+  merchant=Bharat Dental Care customer=-
+  BODY: Dr. Bharat, Days remaining: 12. Plan: Pro. Shall I prepare the renewal?
+  RATIONALE: renewal_due trigger; grounded fact with one binary_yes_no CTA
+
+[festival_upcoming] category=salons send_as=vera cta=binary_yes_no tick=2.45s
+  merchant=Studio11 Family Salon customer=-
+  BODY: Hi Lakshmi, Diwali aane wali hai (31 Oct) — aapke salon ke liye ek hair spa ya highlights promo ready karte hain? Shall I draft the offer?
+  RATIONALE: Proposes a Diwali‑linked promotion and asks for a yes/no confirmation.
+
+[wedding_package_followup] category=salons send_as=merchant_on_behalf cta=binary_yes_no tick=0.18s
+  merchant=Studio11 Family Salon customer=c_005_kavya_for_m003
+  BODY: Hi Kavya, quick note from Studio11 Family Salon. Wedding date: 2026-11-08. Trial completed: 2026-03-22. Shall I share the draft?
+  RATIONALE: wedding_package_followup for customer; merchant-on-behalf reminder with one CTA
+
+[curious_ask_due] category=salons send_as=vera cta=open_ended tick=0.15s
+  merchant=Studio11 Family Salon customer=-
+  BODY: Hi Lakshmi, Ask template: what_service_in_demand_this_week. Olaplex No.9 launches in India — bond protector for chemically-treated hair (Hair Brand News India, Apr 2026). Want the details?
+  RATIONALE: curious_ask_due trigger; grounded fact with one open_ended CTA
+
+[winback_eligible] category=salons send_as=vera cta=binary_yes_no tick=0.20s
+  merchant=Glamour Lounge Spa & Salon customer=-
+  BODY: Hi Anjali, Days since expiry: 38. Perf dip pct: -0.3. Want me to send it to them?
+  RATIONALE: winback_eligible trigger; grounded fact with one binary_yes_no CTA
+
+[ipl_match_today] category=restaurants send_as=vera cta=binary_yes_no tick=0.20s
+  merchant=SK Pizza Junction customer=-
+  BODY: Hi {chef_or_owner_first_name}, Match: DC vs MI. Venue: Arun Jaitley Stadium. Want the plan?
+  RATIONALE: ipl_match_today trigger; grounded fact with one binary_yes_no CTA
+
+[review_theme_emerged] category=restaurants send_as=vera cta=open_ended tick=0.18s
+  merchant=SK Pizza Junction customer=-
+  BODY: Hi {chef_or_owner_first_name}, Theme: delivery_late. Occurrences 30d: 4. Want a response draft?
+  RATIONALE: review_theme_emerged trigger; grounded fact with one open_ended CTA
+
+[milestone_reached] category=restaurants send_as=vera cta=open_ended tick=0.23s
+  merchant=Mylari South Indian Cafe customer=-
+  BODY: Hi {chef_or_owner_first_name}, Metric: review_count. Value now: 145. Shall I draft the post?
+  RATIONALE: milestone_reached trigger; grounded fact with one open_ended CTA
+
+[active_planning_intent] category=restaurants send_as=vera cta=binary_yes_no tick=0.24s
+  merchant=Mylari South Indian Cafe customer=-
+  BODY: Hi {chef_or_owner_first_name}, Corporate bulk thali package. You said: "Yes good idea, what would it look like". Shall I draft it?
+  RATIONALE: active_planning_intent trigger; grounded fact with one binary_yes_no CTA
+
+[seasonal_perf_dip] category=gyms send_as=vera cta=open_ended tick=0.19s
+  merchant=PowerHouse Fitness customer=-
+  BODY: Hi Karthik, Metric: views. Delta pct: -0.3. Want the fix list?
+  RATIONALE: seasonal_perf_dip trigger; grounded fact with one open_ended CTA
+
+[customer_lapsed_hard] category=gyms send_as=merchant_on_behalf cta=binary_yes_no tick=0.18s
+  merchant=PowerHouse Fitness customer=c_010_rashmi_for_m007
+  BODY: Hi Rashmi, quick note from PowerHouse Fitness. Days since last visit: 57. Previous focus: weight_loss. Want me to reach out to them?
+  RATIONALE: customer_lapsed_hard for customer; merchant-on-behalf reminder with one CTA
+
+[active_planning_intent] category=gyms send_as=vera cta=binary_yes_no tick=0.20s
+  merchant=Zen Yoga Studio customer=-
+  BODY: Hi Padma, Kids yoga summer camp. You said: "Hi I want to add a kids yoga program — what should it look like?". Shall I draft it?
+  RATIONALE: active_planning_intent trigger; grounded fact with one binary_yes_no CTA
+
+[trial_followup] NO ACTION (suppressed/skipped) tick=0.01s
+
+[supply_alert] category=pharmacies send_as=vera cta=binary_yes_no tick=0.27s
+  merchant=Apollo Health Plus Pharmacy customer=-
+  BODY: Hi {pharmacist_name}, Alert id: d_2026W17_atorvastatin_recall. Molecule: atorvastatin. Want me to flag alternatives?
+  RATIONALE: supply_alert trigger; grounded fact with one binary_yes_no CTA
+
+[chronic_refill_due] category=pharmacies send_as=merchant_on_behalf cta=binary_yes_no tick=0.23s
+  merchant=Apollo Health Plus Pharmacy customer=c_013_grandfather_for_m009
+  BODY: Hi Mr. Sharma, quick note from Apollo Health Plus Pharmacy. Last refill: 2026-03-26. Stock runs out iso: 2026-04-28T00:00:00+05:30. Want me to set the refill reminder?
+  RATIONALE: chronic_refill_due for customer; merchant-on-behalf reminder with one CTA
+
+[category_seasonal] category=pharmacies send_as=vera cta=binary_yes_no tick=0.31s
+  merchant=Apollo Health Plus Pharmacy customer=-
+  BODY: Hi {pharmacist_name}, Season: summer_2026. Shall I draft the campaign?
+  RATIONALE: category_seasonal trigger; grounded fact with one binary_yes_no CTA
+
+[gbp_unverified] category=pharmacies send_as=vera cta=binary_yes_no tick=0.19s
+  merchant=Sunrise Medicos customer=-
+  BODY: Hi {pharmacist_name}, Verification path: postcard_or_phone_call. Estimated uplift pct: 0.3. Want me to walk you through it?
+  RATIONALE: gbp_unverified trigger; grounded fact with one binary_yes_no CTA
+
+[cde_opportunity] category=dentists send_as=vera cta=binary_yes_no tick=0.21s
+  merchant=Dr. Meera's Dental Clinic customer=-
+  BODY: Dr. Meera, Digest item id: d_2026W17_ida_webinar. Credits: 2. Shall I reserve a seat?
+  RATIONALE: cde_opportunity trigger; grounded fact with one binary_yes_no CTA
+
+[competitor_opened] category=dentists send_as=vera cta=open_ended tick=0.18s
+  merchant=Dr. Meera's Dental Clinic customer=-
+  BODY: Dr. Meera, Competitor name: Smile Studio. Distance km: 1.3. Want the local picture?
+  RATIONALE: competitor_opened trigger; grounded fact with one open_ended CTA
+
+[perf_spike] category=gyms send_as=vera cta=open_ended tick=0.19s
+  merchant=Zen Yoga Studio customer=-
+  BODY: Hi Padma, Metric: calls. Delta pct: 0.15. Want to capitalise on it?
+  RATIONALE: perf_spike trigger; grounded fact with one open_ended CTA
+
+[dormant_with_vera] category=salons send_as=vera cta=open_ended tick=0.17s
+  merchant=Glamour Lounge Spa & Salon customer=-
+  BODY: Hi Anjali, Days since last merchant message: 38. Last topic: subscription_expiry. Want to pick one to start?
+  RATIONALE: dormant_with_vera trigger; grounded fact with one open_ended CTA
+
+=== REPLY PATH: intent spot checks (unknown conversation, like simulator) ===
+
+[acceptance/commitment] action=send (0.18s)
+  BODY: Done — I've drafted the follow-up. Sending it shortly. I'll confirm once it goes out.
+
+[question] action=send (0.16s)
+  BODY: Happy to share the details — I have them ready and can send a short summary right away.
+
+[objection] action=send (0.15s)
+  BODY: Fair point. I can tailor this to fit. Want me to make it lighter?
+
+[delay] action=wait (0.01s)
+  BODY: merchant asked to reconnect later; waiting for the requested window
+
+[off-topic] action=send (0.15s)
+  BODY: Done — I've drafted the follow-up. Sending it shortly. I'll confirm once it goes out.
+
+[rejection] action=end (0.00s)
+  BODY: merchant declined; closing the conversation gracefully
+
+[hostile/opt-out] action=end (0.01s)
+  BODY: merchant asked to stop messaging; ending and suppressing future outreach
+
+=== AUTO-REPLY SEQUENCE (3 identical canned messages) ===
+  turn 1: action=end body=
+  turn 2: action=end body=
+  turn 3: action=end body=
+
+=== STATS: groq_calls=28 total_latency=16.4s avg=0.59s errors=['http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429', 'http_429']

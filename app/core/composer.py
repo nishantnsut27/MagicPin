@@ -1,0 +1,282 @@
+import re
+from typing import Any, Optional
+
+from app.core.trigger_engine import Decision
+
+ARTIFACT_BY_KIND: dict[str, str] = {
+    "recall_due": "recall reminder",
+    "chronic_refill_due": "refill reminder",
+    "appointment_tomorrow": "appointment confirmation",
+    "winback_eligible": "win-back offer",
+    "trial_followup": "trial follow-up",
+    "customer_lapsed_hard": "win-back offer",
+    "wedding_package_followup": "package draft",
+    "active_planning_intent": "plan",
+    "regulation_change": "compliance checklist",
+    "gbp_unverified": "profile fix",
+    "festival_upcoming": "festival offer draft",
+    "category_seasonal": "seasonal campaign draft",
+    "ipl_match_today": "match-day plan",
+    "supply_alert": "stock alert",
+    "renewal_due": "renewal summary",
+    "perf_dip": "performance fix",
+    "seasonal_perf_dip": "performance fix",
+    "perf_spike": "growth plan",
+    "competitor_opened": "response plan",
+    "milestone_reached": "thank-you post draft",
+    "review_theme_emerged": "review response draft",
+    "research_digest": "summary",
+    "curious_ask_due": "answer draft",
+    "cde_opportunity": "CDE plan",
+    "dormant_with_vera": "quick recap",
+}
+
+CTA_QUESTION_BY_KIND: dict[str, str] = {
+    "recall_due": "Shall I book {slot}?",
+    "chronic_refill_due": "Want me to set the refill reminder?",
+    "appointment_tomorrow": "Shall I confirm the appointment?",
+    "winback_eligible": "Want me to send it to them?",
+    "trial_followup": "Want me to follow up with them?",
+    "customer_lapsed_hard": "Want me to reach out to them?",
+    "wedding_package_followup": "Shall I share the draft?",
+    "active_planning_intent": "Shall I draft it?",
+    "regulation_change": "Want a short checklist?",
+    "gbp_unverified": "Want me to walk you through it?",
+    "festival_upcoming": "Shall I draft the offer?",
+    "category_seasonal": "Shall I draft the campaign?",
+    "ipl_match_today": "Want the plan?",
+    "supply_alert": "Want me to flag alternatives?",
+    "renewal_due": "Shall I prepare the renewal?",
+    "research_digest": "Want the full summary?",
+    "curious_ask_due": "Want the details?",
+    "cde_opportunity": "Shall I reserve a seat?",
+    "perf_dip": "Want the fix list?",
+    "seasonal_perf_dip": "Want the fix list?",
+    "perf_spike": "Want to capitalise on it?",
+    "competitor_opened": "Want the local picture?",
+    "milestone_reached": "Shall I draft the post?",
+    "review_theme_emerged": "Want a response draft?",
+    "dormant_with_vera": "Want to pick one to start?",
+}
+
+DEFAULT_CTA_QUESTION = "Shall I proceed?"
+
+# Audience-correct CTAs for kinds whose merchant-facing question addresses "them"
+# (the merchant's customers). A customer-facing send (merchant_on_behalf) must
+# address the recipient directly instead.
+CUSTOMER_CTA_BY_KIND: dict[str, str] = {
+    "winback_eligible": "Shall I send you the special offer?",
+    "trial_followup": "Shall I book your next session?",
+    "customer_lapsed_hard": "Shall I set up your comeback offer?",
+}
+
+OPEN_CTA_BY_KIND: dict[str, str] = {
+    "research_digest": "open_ended",
+    "curious_ask_due": "open_ended",
+    "perf_dip": "open_ended",
+    "seasonal_perf_dip": "open_ended",
+    "perf_spike": "open_ended",
+    "competitor_opened": "open_ended",
+    "milestone_reached": "open_ended",
+    "review_theme_emerged": "open_ended",
+    "dormant_with_vera": "open_ended",
+}
+
+
+def _merchant_identity(merchant: Optional[dict[str, Any]]) -> dict[str, Any]:
+    identity = (merchant or {}).get("identity")
+    return identity if isinstance(identity, dict) else {}
+
+
+def _salutation(decision: Decision) -> str:
+    identity = _merchant_identity(decision.merchant)
+    owner = str(identity.get("owner_first_name") or "").strip()
+    name = str(identity.get("name") or "").strip()
+    voice = (decision.category or {}).get("voice") or {}
+    examples = voice.get("salutation_examples") if isinstance(voice, dict) else None
+    if isinstance(examples, list) and examples and owner:
+        # Category examples use varied tokens: {first_name}, {chef_or_owner_first_name},
+        # {pharmacist_name}, ... — substitute every {token} with the owner first name.
+        return re.sub(r"\{[a-zA-Z_ ]+\}", owner, str(examples[0])).strip()
+    if owner:
+        return f"Hi {owner}"
+    if name:
+        return f"Hello {name} team"
+    return "Hello"
+
+
+def _fact_sentence(decision: Decision, index: int = 0) -> str:
+    if index < len(decision.facts):
+        return str(decision.facts[index].get("text", "")).strip()
+    return ""
+
+
+def _cta_question(decision: Decision, customer_audience: bool = False) -> str:
+    if customer_audience:
+        override = CUSTOMER_CTA_BY_KIND.get(decision.kind)
+        if override:
+            return override
+    base = CTA_QUESTION_BY_KIND.get(decision.kind, DEFAULT_CTA_QUESTION)
+    if "{slot}" in base:
+        slot = _slot_from_decision(decision)
+        base = base.replace("{slot}", slot) if slot else "Shall I go ahead?"
+    return base
+
+
+def _slot_from_decision(decision: Decision) -> Optional[str]:
+    payload = decision.trigger.get("payload") or {}
+    if not isinstance(payload, dict):
+        return None
+    slots = payload.get("available_slots")
+    if isinstance(slots, list) and slots:
+        first = slots[0]
+        if isinstance(first, dict):
+            return str(first.get("label") or first.get("iso") or "").strip() or None
+        return str(first).strip() or None
+    due = payload.get("due_date")
+    if isinstance(due, str) and due.strip():
+        return due.strip()[:10]
+    return None
+
+
+class FallbackComposer:
+    def compose_proactive(self, decision: Decision, conversation_id: str, now_iso: str) -> dict[str, Any]:
+        merchant_id = str(decision.merchant.get("merchant_id", ""))
+        trigger_id = str(decision.trigger.get("id", "")) or None
+        suppression_key = decision.suppression_key
+        template_name = f"vera_{decision.kind}"
+        first_fact = _fact_sentence(decision, 0)
+        second_fact = _fact_sentence(decision, 1)
+        params = [_salutation(decision), first_fact[:100] if first_fact else decision.kind]
+
+        if decision.send_as == "merchant_on_behalf":
+            customer_name = ""
+            if decision.customer:
+                identity = decision.customer.get("identity") or {}
+                if isinstance(identity, dict):
+                    customer_name = str(identity.get("name") or "").strip()
+            merchant_name = str(_merchant_identity(decision.merchant).get("name") or "us")
+            lead = f"Hi {customer_name}," if customer_name else "Hi,"
+            body = f"{lead} quick note from {merchant_name}. "
+            if first_fact:
+                body += f"{first_fact[0].upper() + first_fact[1:]}. "
+            if second_fact:
+                body += f"{second_fact[0].upper() + second_fact[1:]}. "
+            question = _cta_question(decision, customer_audience=True)
+            if decision.cta == "none":
+                body = body.strip()
+            else:
+                body += question
+            rationale = f"{decision.kind} for customer; merchant-on-behalf reminder with one CTA"
+        else:
+            salutation = _salutation(decision)
+            body = f"{salutation}, "
+            if first_fact:
+                body += f"{first_fact[0].upper() + first_fact[1:]}. "
+            if second_fact:
+                body += f"{second_fact[0].upper() + second_fact[1:]}. "
+            question = _cta_question(decision)
+            if decision.cta == "none":
+                body = body.strip()
+            else:
+                body += question
+            rationale = f"{decision.kind} trigger; grounded fact with one {decision.cta} CTA"
+
+        return {
+            "conversation_id": conversation_id,
+            "merchant_id": merchant_id,
+            "customer_id": decision.customer_id,
+            "send_as": decision.send_as,
+            "trigger_id": trigger_id,
+            "template_name": template_name,
+            "template_params": params,
+            "body": body.strip(),
+            "cta": decision.cta,
+            "suppression_key": suppression_key,
+            "rationale": rationale,
+            "_facts": [dict(fact) for fact in decision.facts],
+        }
+
+    def compose_reply(
+        self,
+        intent: str,
+        conversation: Any,
+        trigger: Optional[dict[str, Any]],
+        merchant: Optional[dict[str, Any]],
+        category: Optional[dict[str, Any]],
+        customer: Optional[dict[str, Any]],
+        facts: list[dict[str, str]],
+        auto_reply_streak: int = 0,
+        incoming_message: str = "",
+    ) -> dict[str, Any]:
+        first_fact = str(facts[0].get("text", "")).strip() if facts else ""
+        artifact = ARTIFACT_BY_KIND.get(str(conversation.meta.get("kind", "")), "follow-up")
+        slot = conversation.meta.get("slot")
+
+        if intent == "commitment":
+            body = f"Done — I've drafted the {artifact}"
+            if customer is not None:
+                identity = customer.get("identity") or {}
+                name = str(identity.get("name") or "").strip()
+                if name:
+                    body += f" for {name}"
+            body += ". "
+            body += f"Sending it {slot}." if slot else "Sending it shortly."
+            body += " I'll confirm once it goes out."
+            return {"action": "send", "body": body, "cta": "none", "rationale": "commitment received; executing the promised artifact with no new questions"}
+
+        if intent == "auto_reply":
+            if auto_reply_streak <= 1:
+                ask = f"{first_fact[0].upper() + first_fact[1:]}." if first_fact else "I have a short update for you."
+                return {
+                    "action": "send",
+                    "body": f"No rush — whenever you get a minute: {ask} Shall I go ahead?",
+                    "cta": "binary_yes_no",
+                    "rationale": "likely automated reply; one gentle prompt before backing off",
+                }
+            if auto_reply_streak == 2:
+                return {"action": "wait", "wait_seconds": 3600, "rationale": "repeated automated reply; backing off briefly"}
+            return {"action": "end", "rationale": "repeated automated replies; ending to avoid wasting the session"}
+
+        if intent == "opt_out":
+            return {"action": "end", "rationale": "merchant asked to stop messaging; ending and suppressing future outreach"}
+
+        if intent == "reject_hard":
+            return {"action": "end", "rationale": "merchant declined; closing the conversation gracefully"}
+
+        if intent == "delay":
+            return {"action": "wait", "wait_seconds": 604800, "rationale": "merchant asked to reconnect later; waiting as requested"}
+
+        if intent == "objection":
+            if conversation.meta.get("objection_count", 0) >= 2:
+                return {"action": "wait", "wait_seconds": 259200, "rationale": "objection repeated; giving the merchant space"}
+            reframe = f"{first_fact[0].upper() + first_fact[1:]}." if first_fact else "I can tailor this to fit."
+            return {
+                "action": "send",
+                "body": f"Fair point. {reframe} Want me to make it lighter?",
+                "cta": "binary_yes_no",
+                "rationale": "addressing the objection once with a lighter option",
+            }
+
+        if intent == "question":
+            if first_fact:
+                return {
+                    "action": "send",
+                    "body": f"Happy to share: {first_fact}. Want me to take the next step?",
+                    "cta": "binary_yes_no",
+                    "rationale": "answering the question with a grounded fact plus next step",
+                }
+            return {
+                "action": "send",
+                "body": "Happy to share the details — I have them ready and can send a short summary right away.",
+                "cta": "open_ended",
+                "rationale": "answering without inventing specifics absent context",
+            }
+
+        core = f"{first_fact[0].upper() + first_fact[1:]}." if first_fact else "Back to the point: I have something concrete for you."
+        return {
+            "action": "send",
+            "body": f"Thanks for the note. {core} Shall I go ahead?",
+            "cta": "binary_yes_no",
+            "rationale": "continuing the conversation on-mission with one CTA",
+        }
