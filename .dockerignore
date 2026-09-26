@@ -1,0 +1,8 @@
+# Only runtime code enters the build context; .env and repository history never do.
+**
+!requirements.txt
+!run.py
+!app/
+!app/**
+app/**/__pycache__/
+app/**/*.pyc

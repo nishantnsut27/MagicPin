@@ -1,4 +1,5 @@
 import threading
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -16,6 +17,7 @@ class ContextStore:
     def __init__(self) -> None:
         self._data: dict[tuple[str, str], StoredContext] = {}
         self._lock = threading.Lock()
+        self._counts = {"category": 0, "merchant": 0, "customer": 0, "trigger": 0}
 
     def apply(
         self,
@@ -28,20 +30,25 @@ class ContextStore:
         with self._lock:
             key = (scope, context_id)
             existing = self._data.get(key)
-            if existing is not None and version <= existing.version:
-                return False, existing.version
+            if existing is not None:
+                if version < existing.version:
+                    return False, existing.version
+                if version == existing.version:
+                    return True, existing.version
             self._data[key] = StoredContext(
                 scope=scope,
                 context_id=context_id,
                 version=version,
-                payload=payload,
+                payload=deepcopy(payload),
                 delivered_at=delivered_at,
             )
+            if existing is None and scope in self._counts:
+                self._counts[scope] += 1
             return True, None
 
     def get(self, scope: str, context_id: str) -> Optional[StoredContext]:
         with self._lock:
-            return self._data.get((scope, context_id))
+            return deepcopy(self._data.get((scope, context_id)))
 
     def payload(self, scope: str, context_id: str) -> Optional[dict[str, Any]]:
         stored = self.get(scope, context_id)
@@ -71,11 +78,7 @@ class ContextStore:
 
     def counts(self) -> dict[str, int]:
         with self._lock:
-            result = {"category": 0, "merchant": 0, "customer": 0, "trigger": 0}
-            for scope, _ in self._data:
-                if scope in result:
-                    result[scope] += 1
-            return result
+            return dict(self._counts)
 
     def ids_of_scope(self, scope: str) -> list[str]:
         with self._lock:
@@ -84,3 +87,4 @@ class ContextStore:
     def clear(self) -> None:
         with self._lock:
             self._data.clear()
+            self._counts = dict.fromkeys(self._counts, 0)

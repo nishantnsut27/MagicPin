@@ -49,7 +49,7 @@ CTA_QUESTION_BY_KIND: dict[str, str] = {
     "renewal_due": "Shall I prepare the renewal?",
     "research_digest": "Want the full summary?",
     "curious_ask_due": "Want the details?",
-    "cde_opportunity": "Shall I reserve a seat?",
+    "cde_opportunity": "Want the registration details?",
     "perf_dip": "Want the fix list?",
     "seasonal_perf_dip": "Want the fix list?",
     "perf_spike": "Want to capitalise on it?",
@@ -65,9 +65,9 @@ DEFAULT_CTA_QUESTION = "Shall I proceed?"
 # (the merchant's customers). A customer-facing send (merchant_on_behalf) must
 # address the recipient directly instead.
 CUSTOMER_CTA_BY_KIND: dict[str, str] = {
-    "winback_eligible": "Shall I send you the special offer?",
-    "trial_followup": "Shall I book your next session?",
-    "customer_lapsed_hard": "Shall I set up your comeback offer?",
+    "winback_eligible": "Would you like to plan another visit?",
+    "trial_followup": "Would you like to choose your next session?",
+    "customer_lapsed_hard": "Would you like help getting started again?",
 }
 
 OPEN_CTA_BY_KIND: dict[str, str] = {
@@ -88,6 +88,15 @@ def _merchant_identity(merchant: Optional[dict[str, Any]]) -> dict[str, Any]:
     return identity if isinstance(identity, dict) else {}
 
 
+def _prefers_hinglish(merchant: Optional[dict[str, Any]], customer: Optional[dict[str, Any]]) -> bool:
+    # The recipient's explicit preference overrides the merchant/category voice.
+    preference = ((customer or {}).get("identity") or {}).get("language_pref")
+    languages = [preference] if preference else _merchant_identity(merchant).get("languages", [])
+    if isinstance(languages, str):
+        languages = [languages]
+    return any(re.search(r"\b(hi|hindi|hinglish)\b", str(language), re.I) for language in (languages or []))
+
+
 def _salutation(decision: Decision) -> str:
     identity = _merchant_identity(decision.merchant)
     owner = str(identity.get("owner_first_name") or "").strip()
@@ -97,7 +106,8 @@ def _salutation(decision: Decision) -> str:
     if isinstance(examples, list) and examples and owner:
         # Category examples use varied tokens: {first_name}, {chef_or_owner_first_name},
         # {pharmacist_name}, ... — substitute every {token} with the owner first name.
-        return re.sub(r"\{[a-zA-Z_ ]+\}", owner, str(examples[0])).strip()
+        salutation = re.sub(r"\{[a-zA-Z_ ]+\}", lambda _: owner, str(examples[0])).strip()
+        return re.sub(r"\bDr\.\s+Dr\.\s*", "Dr. ", salutation)
     if owner:
         return f"Hi {owner}"
     if name:
@@ -133,21 +143,18 @@ def _slot_from_decision(decision: Decision) -> Optional[str]:
         if isinstance(first, dict):
             return str(first.get("label") or first.get("iso") or "").strip() or None
         return str(first).strip() or None
-    due = payload.get("due_date")
-    if isinstance(due, str) and due.strip():
-        return due.strip()[:10]
     return None
 
 
 class FallbackComposer:
-    def compose_proactive(self, decision: Decision, conversation_id: str, now_iso: str) -> dict[str, Any]:
+    def compose_proactive(self, decision: Decision, conversation_id: str, now_iso: str, *, deadline: Optional[float] = None) -> dict[str, Any]:
         merchant_id = str(decision.merchant.get("merchant_id", ""))
         trigger_id = str(decision.trigger.get("id", "")) or None
         suppression_key = decision.suppression_key
         template_name = f"vera_{decision.kind}"
         first_fact = _fact_sentence(decision, 0)
         second_fact = _fact_sentence(decision, 1)
-        params = [_salutation(decision), first_fact[:100] if first_fact else decision.kind]
+        hinglish = _prefers_hinglish(decision.merchant, decision.customer)
 
         if decision.send_as == "merchant_on_behalf":
             customer_name = ""
@@ -157,7 +164,8 @@ class FallbackComposer:
                     customer_name = str(identity.get("name") or "").strip()
             merchant_name = str(_merchant_identity(decision.merchant).get("name") or "us")
             lead = f"Hi {customer_name}," if customer_name else "Hi,"
-            body = f"{lead} quick note from {merchant_name}. "
+            body = (f"{lead} {merchant_name} ki taraf se aapke liye ek update. " if hinglish
+                    else f"{lead} quick note from {merchant_name}. ")
             if first_fact:
                 body += f"{first_fact[0].upper() + first_fact[1:]}. "
             if second_fact:
@@ -170,7 +178,7 @@ class FallbackComposer:
             rationale = f"{decision.kind} for customer; merchant-on-behalf reminder with one CTA"
         else:
             salutation = _salutation(decision)
-            body = f"{salutation}, "
+            body = f"{salutation}, aapke liye ek update: " if hinglish else f"{salutation}, "
             if first_fact:
                 body += f"{first_fact[0].upper() + first_fact[1:]}. "
             if second_fact:
@@ -189,7 +197,7 @@ class FallbackComposer:
             "send_as": decision.send_as,
             "trigger_id": trigger_id,
             "template_name": template_name,
-            "template_params": params,
+            "template_params": [body.strip()],
             "body": body.strip(),
             "cta": decision.cta,
             "suppression_key": suppression_key,
@@ -208,29 +216,39 @@ class FallbackComposer:
         facts: list[dict[str, str]],
         auto_reply_streak: int = 0,
         incoming_message: str = "",
+        deadline: Optional[float] = None,
     ) -> dict[str, Any]:
         first_fact = str(facts[0].get("text", "")).strip() if facts else ""
         artifact = ARTIFACT_BY_KIND.get(str(conversation.meta.get("kind", "")), "follow-up")
-        slot = conversation.meta.get("slot")
-
+        hinglish = _prefers_hinglish(merchant, customer)
         if intent == "commitment":
-            body = f"Done — I've drafted the {artifact}"
-            if customer is not None:
-                identity = customer.get("identity") or {}
-                name = str(identity.get("name") or "").strip()
-                if name:
-                    body += f" for {name}"
-            body += ". "
-            body += f"Sending it {slot}." if slot else "Sending it shortly."
-            body += " I'll confirm once it goes out."
-            return {"action": "send", "body": body, "cta": "none", "rationale": "commitment received; executing the promised artifact with no new questions"}
+            if facts:
+                draft = ". ".join(f["text"] for f in facts[:2])
+                body = (f"Aapke liye {artifact} ka draft: {draft}." if hinglish
+                        else f"Here is the {artifact} draft: {draft}.")
+                if conversation.send_as == "merchant_on_behalf":
+                    body = (f"Aapke next step ki details: {draft}. Arrangements seedhe business se confirm kijiye." if hinglish
+                            else f"Here are the details for your next step: {draft}. Please confirm arrangements directly with the business.")
+            else:
+                body = ("Aapke next step ke liye, service ya business update share kijiye taaki main sahi draft taiyaar kar sakun." if hinglish
+                        else "Here is the next step: share the service or business update you want to work on so I can prepare the right draft.")
+            return {"action": "send", "body": body, "cta": "none", "rationale": "honoring acceptance with an actual draft or concrete next step"}
+
+        if intent == "hostile":
+            return {"action": "end", "rationale": "recipient is frustrated; closing without another pitch"}
+
+        if intent == "off_topic":
+            body = ("Main aapke business updates aur customer engagement mein madad kar sakti hoon. Usi par wapas aayein?" if hinglish
+                    else "I can help with business updates and customer engagement. Shall we return to that?")
+            return {"action": "send", "body": body, "cta": "binary_yes_no", "rationale": "politely redirecting an unrelated request"}
 
         if intent == "auto_reply":
             if auto_reply_streak <= 1:
                 ask = f"{first_fact[0].upper() + first_fact[1:]}." if first_fact else "I have a short update for you."
                 return {
                     "action": "send",
-                    "body": f"No rush — whenever you get a minute: {ask} Shall I go ahead?",
+                    "body": (f"Jab aapke paas waqt ho: {ask} Shall I go ahead?" if hinglish
+                             else f"No rush — whenever you get a minute: {ask} Shall I go ahead?"),
                     "cta": "binary_yes_no",
                     "rationale": "likely automated reply; one gentle prompt before backing off",
                 }
@@ -253,30 +271,45 @@ class FallbackComposer:
             reframe = f"{first_fact[0].upper() + first_fact[1:]}." if first_fact else "I can tailor this to fit."
             return {
                 "action": "send",
-                "body": f"Fair point. {reframe} Want me to make it lighter?",
+                "body": (f"Aapki baat samajh aayi. {reframe} Want me to make it lighter?" if hinglish
+                         else f"Fair point. {reframe} Want me to make it lighter?"),
                 "cta": "binary_yes_no",
                 "rationale": "addressing the objection once with a lighter option",
             }
 
         if intent == "question":
+            if re.search(r"\b(price|cost|much|kitna)\b", incoming_message, re.I):
+                offers = (merchant or {}).get("offers") or []
+                active = [o for o in offers if isinstance(o, dict) and o.get("status") == "active" and o.get("title")]
+                # State the available offers explicitly; never silently assign
+                # the first offer's price to a different service in the question.
+                titles = "; ".join(str(o["title"]) for o in active[:3])
+                body = f"The active offers listed are: {titles}. I don't have prices for other services." if active else "I don't have an exact price for that in the current details."
+                if hinglish:
+                    body = (f"Aapke liye available offers: {titles}. Baaki services ki prices mere paas nahi hain." if active
+                            else "Is service ki exact price mere paas nahi hai; aapke liye price confirm nahi kar sakti.")
+                return {"action": "send", "body": body, "cta": "none", "rationale": "answering from active offers without inventing a price"}
             if first_fact:
                 return {
                     "action": "send",
-                    "body": f"Happy to share: {first_fact}. Want me to take the next step?",
+                    "body": (f"Aapke liye details: {first_fact}. Want me to take the next step?" if hinglish
+                             else f"Happy to share: {first_fact}. Want me to take the next step?"),
                     "cta": "binary_yes_no",
                     "rationale": "answering the question with a grounded fact plus next step",
                 }
             return {
                 "action": "send",
-                "body": "Happy to share the details — I have them ready and can send a short summary right away.",
-                "cta": "open_ended",
+                "body": ("Woh details mere paas nahi hain. Aapki service ya business update ke baare mein batayein." if hinglish
+                         else "I don't have those details yet. Please share the service or business update you mean."),
+                "cta": "none",
                 "rationale": "answering without inventing specifics absent context",
             }
 
         core = f"{first_fact[0].upper() + first_fact[1:]}." if first_fact else "Back to the point: I have something concrete for you."
         return {
             "action": "send",
-            "body": f"Thanks for the note. {core} Shall I go ahead?",
+            "body": (f"Aapke message ke liye shukriya. {core} Shall I go ahead?" if hinglish
+                     else f"Thanks for the note. {core} Shall I go ahead?"),
             "cta": "binary_yes_no",
             "rationale": "continuing the conversation on-mission with one CTA",
         }

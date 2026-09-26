@@ -1,5 +1,6 @@
 import re
 import threading
+from datetime import datetime, timedelta, timezone
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -98,6 +99,11 @@ class ConversationStore:
             elif action == "wait":
                 conversation.status = STATUS_WAITING
                 conversation.meta["last_wait_seconds"] = response.get("wait_seconds")
+                try:
+                    now = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                    conversation.meta["wait_until"] = (now + timedelta(seconds=response.get("wait_seconds", 3600))).isoformat()
+                except ValueError:
+                    pass
             elif action == "end":
                 conversation.status = STATUS_ENDED
 
@@ -129,6 +135,15 @@ class ConversationStore:
     def count(self) -> int:
         with self._lock:
             return len(self._data)
+
+    def expire_waits(self, timestamp: str) -> None:
+        now = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+        with self._lock:
+            for conversation in self._data.values():
+                until = conversation.meta.get("wait_until")
+                if conversation.status == STATUS_WAITING and until and datetime.fromisoformat(until) <= now:
+                    # A later trigger can start a new ID; consumed triggers remain suppressed.
+                    conversation.status = STATUS_ENDED
 
     def clear(self) -> None:
         with self._lock:

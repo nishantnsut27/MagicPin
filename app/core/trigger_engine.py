@@ -1,8 +1,10 @@
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 
 from app.config import Settings
+from app.core.validation import safe_public_text
 from app.stores.context_store import ContextStore
 from app.stores.conversation_store import ConversationStore
 from app.stores.engagement_store import EngagementStore
@@ -80,11 +82,6 @@ CTA_BY_KIND: dict[str, str] = {
 
 DEFAULT_CTA = "open_ended"
 
-CONSENT_HINTS_BY_FAMILY: dict[str, tuple[str, ...]] = {
-    "customer_action": ("recall_reminders", "appointment_reminders", "promotional_offers", "offers", "reminders"),
-}
-
-
 @dataclass
 class Decision:
     trigger: dict[str, Any]
@@ -105,8 +102,20 @@ def parse_iso(value: str) -> Optional[datetime]:
     if not value:
         return None
     try:
-        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    except ValueError:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed
+    except (ValueError, TypeError):
+        return None
+
+
+def _percent(value: Any) -> Optional[str]:
+    # Dataset generator and brief use ratios (0.18 = 18%), not percentage points.
+    if isinstance(value, bool):
+        return None
+    try:
+        number = Decimal(str(value)) * 100
+        return format(number, "f").rstrip("0").rstrip(".") if "." in format(number, "f") else format(number, "f")
+    except InvalidOperation:
         return None
 
 
@@ -135,23 +144,29 @@ def _slot_text(payload: dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _digest_fact(category: Optional[dict[str, Any]], kinds: tuple[str, ...]) -> Optional[dict[str, str]]:
+def _digest_fact(category: Optional[dict[str, Any]], kinds: tuple[str, ...], reference: Optional[str] = None, inline: Any = None) -> Optional[dict[str, str]]:
     if not category:
         return None
     digest = category.get("digest")
     if not isinstance(digest, list):
         return None
-    for item in digest:
+    items = [inline] if isinstance(inline, dict) else digest
+    for item in items:
         if not isinstance(item, dict):
             continue
         item_kind = str(item.get("kind", "")).lower()
-        if kinds and item_kind not in kinds:
+        if reference and item.get("id") != reference:
+            continue
+        if not reference and not inline and kinds and item_kind not in kinds:
             continue
         title = _scalar_text(item.get("title"))
         if not title:
             continue
         source = _scalar_text(item.get("source"))
         text = f"{title} ({source})" if source else title
+        summary = _scalar_text(item.get("summary"))
+        if summary and summary != title:
+            text += f". {summary}"
         return {"text": text, "source": f"category:{category.get('slug', 'unknown')}:digest"}
     return None
 
@@ -160,18 +175,18 @@ def _merchant_fact(merchant: dict[str, Any], kind: str) -> Optional[dict[str, st
     source = f"merchant:{merchant.get('merchant_id', 'unknown')}"
     if kind in ("perf_dip", "seasonal_perf_dip", "perf_spike"):
         performance = merchant.get("performance") or {}
-        window = _scalar_text(performance.get("window_days")) or "30"
+        window = _scalar_text(performance.get("window_days"))
         views = _scalar_text(performance.get("views"))
         calls = _scalar_text(performance.get("calls"))
         delta = performance.get("delta_7d") or {}
-        calls_delta = _scalar_text(delta.get("calls_pct")) if isinstance(delta, dict) else None
+        calls_delta = _percent(delta.get("calls_pct")) if isinstance(delta, dict) else None
         parts = []
         if views:
             parts.append(f"{views} views")
         if calls:
             parts.append(f"{calls} calls")
         if parts:
-            text = f"last {window} days: {', '.join(parts)}"
+            text = (f"last {window} days: " if window else "current snapshot: ") + ', '.join(parts)
             if calls_delta:
                 text += f" (calls {calls_delta}% vs prior week)"
             return {"text": text, "source": source}
@@ -284,7 +299,7 @@ def _humans(trigger: dict[str, Any], kind: str) -> list[dict[str, str]]:
 
     # Performance pair: metric + delta_pct (+ window / vs_baseline).
     pair = take("delta_pct", "window", "vs_baseline")
-    delta = _scalar_text(pair.get("delta_pct"))
+    delta = _percent(pair.get("delta_pct"))
     if delta is not None:
         metric = _scalar_text(p.pop("metric", None))
         if metric:
@@ -382,7 +397,7 @@ def _humans(trigger: dict[str, Any], kind: str) -> list[dict[str, str]]:
     season = _scalar_text(seasonal.get("season"))
     if season:
         add(f"the {season.replace('_', ' ')} season")
-    note = enum_text("season_note")
+    note = enum_text_key(seasonal, "season_note")
     if note:
         add(note)
     trends = seasonal.get("trends")
@@ -463,7 +478,7 @@ def _humans(trigger: dict[str, Any], kind: str) -> list[dict[str, str]]:
     expired = _scalar_text(winback.get("days_since_expiry"))
     if expired:
         add(f"the offer expired {expired} days ago")
-    dip = _scalar_text(winback.get("perf_dip_pct"))
+    dip = _percent(winback.get("perf_dip_pct"))
     if dip:
         add(f"performance changed {dip}% since expiry")
     lapsed = _scalar_text(winback.get("lapsed_customers_added_since_expiry"))
@@ -529,6 +544,15 @@ def _trigger_facts(trigger: dict[str, Any], kind: str) -> list[dict[str, str]]:
             facts.append({"text": text, "source": source})
         if slot:
             facts.append({"text": f"next opening {slot}", "source": source})
+    elif kind == "appointment_tomorrow":
+        appointment = _first_present(payload, ("appointment_at", "appointment_time_iso", "appointment_date"))
+        if appointment and parse_iso(appointment):
+            # Preserve the supplied instant/timezone. The trigger name alone
+            # does not establish an appointment or authorize an invented slot.
+            facts.append({"text": f"your appointment is scheduled for {appointment}", "source": source})
+            service = _first_present(payload, ("service", "treatment"))
+            if service:
+                facts.append({"text": f"appointment for {service.replace('_', ' ')}", "source": source})
     elif kind == "active_planning_intent":
         topic = _first_present(payload, ("intent_topic", "topic"))
         last_message = _first_present(payload, ("merchant_last_message", "last_message"))
@@ -560,9 +584,16 @@ def gather_facts(
     if merchant_fact:
         facts.append(merchant_fact)
     if kind in ("research_digest", "curious_ask_due", "cde_opportunity", "regulation_change", "gbp_unverified"):
-        digest = _digest_fact(category, ("research", "compliance", "cde", "tech", "trend"))
+        payload = trigger.get("payload") or {}
+        reference = payload.get("top_item_id") or payload.get("digest_item_id")
+        kinds = {"regulation_change": ("compliance",), "cde_opportunity": ("cde",), "research_digest": ("research", "tech", "trend")}.get(kind, ("research", "tech", "trend"))
+        digest = _digest_fact(category, kinds, reference, payload.get("top_item"))
         if digest:
             facts.append(digest)
+    # Identity/history personalize an established event; they cannot establish
+    # that an appointment, trial or refill exists in a placeholder trigger.
+    if not any(safe_public_text(fact["text"], category) for fact in facts):
+        return []
     customer_fact = _customer_fact(customer)
     if customer_fact and kind in (
         "recall_due",
@@ -574,12 +605,12 @@ def gather_facts(
         "wedding_package_followup",
     ):
         facts.append(customer_fact)
-    return facts[:3]
+    return [fact for fact in facts if safe_public_text(fact["text"], category)][:3]
 
 
-def _consent_allows(customer: Optional[dict[str, Any]], family: str) -> bool:
+def consent_allows(customer: Optional[dict[str, Any]], kind: str) -> bool:
     if customer is None:
-        return True
+        return False
     consent = customer.get("consent") or {}
     scopes = consent.get("scope")
     if not isinstance(scopes, list):
@@ -587,10 +618,19 @@ def _consent_allows(customer: Optional[dict[str, Any]], family: str) -> bool:
     normalized = {str(scope).strip().lower() for scope in scopes if str(scope).strip()}
     if not normalized:
         return False
-    hints = CONSENT_HINTS_BY_FAMILY.get(family, ())
-    if not hints:
-        return True
-    return any(any(hint in scope for hint in hints) for scope in normalized)
+    allowed = {
+        "recall_due": {"recall_reminders", "reminders"},
+        "appointment_tomorrow": {"appointment_reminders", "reminders"},
+        "chronic_refill_due": {"refill_reminders", "chronic_refill_reminders", "reminders"},
+        "trial_followup": {"trial_followup", "appointment_reminders", "promotional_offers", "kids_program_updates", "program_updates"},
+        "wedding_package_followup": {"bridal_followup", "bridal_package_followup", "wedding_followup", "promotional_offers"},
+        "customer_lapsed_hard": {"winback_offers", "promotional_offers"},
+        "winback_eligible": {"winback_offers", "promotional_offers", "offers"},
+    }.get(kind, {"promotional_offers", "offers"})
+    preferences = customer.get("preferences") or {}
+    if preferences.get("reminder_opt_in") is False and kind in ("recall_due", "appointment_tomorrow", "chronic_refill_due"):
+        return False
+    return bool(allowed & normalized)
 
 
 class TriggerEngine:
@@ -609,7 +649,10 @@ class TriggerEngine:
     def decide(self, trigger_ids: list[str], now_iso: str) -> list[Decision]:
         evaluated: list[tuple[tuple[int, int, str], Decision]] = []
         for trigger_id in trigger_ids:
-            decision = self._evaluate_one(trigger_id, now_iso)
+            try:
+                decision = self.evaluate_one(trigger_id, now_iso)
+            except (TypeError, ValueError, AttributeError):
+                continue
             if decision is None:
                 continue
             urgency = decision.trigger.get("urgency", 0)
@@ -641,33 +684,40 @@ class TriggerEngine:
             selected.append(decision)
         return selected
 
-    def _evaluate_one(self, trigger_id: str, now_iso: str) -> Optional[Decision]:
+    def evaluate_one(self, trigger_id: str, now_iso: str) -> Optional[Decision]:
         trigger = self.contexts.trigger(trigger_id)
         if not isinstance(trigger, dict):
             return None
         kind = str(trigger.get("kind", "unknown"))
-        merchant_id = str(trigger.get("merchant_id", ""))
-        customer_id = trigger.get("customer_id") or None
+        payload = trigger.get("payload") or {}
+        if not isinstance(payload, dict):
+            return None
+        merchant_id = str(trigger.get("merchant_id") or payload.get("merchant_id") or "")
+        customer_id = trigger.get("customer_id") or payload.get("customer_id") or None
         merchant = self.contexts.merchant(merchant_id)
         if not isinstance(merchant, dict):
             return None
         family = FAMILY_BY_KIND.get(kind, fallback_family(kind))
-        suppression_key = str(trigger.get("suppression_key") or f"{kind}:{merchant_id}")
+        suppression_key = str(trigger.get("suppression_key") or f"{kind}:{merchant_id}:{customer_id or 'merchant'}")
         if self.engagements.is_opted_out(merchant_id, customer_id):
             return None
         expires_at = parse_iso(str(trigger.get("expires_at") or ""))
         now = parse_iso(now_iso)
-        if expires_at is not None and now is not None and expires_at < now:
+        if trigger.get("expires_at") and expires_at is None:
+            return None
+        if expires_at is not None and now is not None and expires_at <= now:
             return None
         if self.engagements.is_suppressed(merchant_id, suppression_key, str(trigger.get("id", trigger_id))):
             return None
         scope = str(trigger.get("scope", "merchant"))
         customer = self.contexts.customer(str(customer_id)) if customer_id else None
-        if scope == "customer" and customer_id:
+        if scope == "customer":
+            if not customer_id or not customer or customer.get("merchant_id") != merchant_id:
+                return None
             send_as = "merchant_on_behalf"
             if self.conversations.active_for_customer(merchant_id, str(customer_id)):
                 return None
-            if not _consent_allows(customer, family):
+            if not consent_allows(customer, kind):
                 return None
         else:
             send_as = "vera"
@@ -677,6 +727,8 @@ class TriggerEngine:
                 return None
         category = self.contexts.category_for_merchant(merchant_id)
         facts = gather_facts(trigger, merchant, category, customer, kind)
+        if not facts:
+            return None
         return Decision(
             trigger=trigger,
             merchant=merchant,

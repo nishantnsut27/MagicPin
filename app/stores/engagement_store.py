@@ -1,5 +1,6 @@
 import re
 import threading
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -18,8 +19,9 @@ class MerchantEngagement:
 
 
 def normalize_message(message: str) -> str:
-    lowered = message.lower().strip()
-    lowered = re.sub(r"[^a-z0-9\s]", " ", lowered)
+    lowered = unicodedata.normalize("NFKC", message).casefold().strip()
+    lowered = lowered.replace("'", "").replace("’", "")
+    lowered = "".join(c if (c.isalnum() or c.isspace() or unicodedata.category(c).startswith("M")) else " " for c in lowered)
     return re.sub(r"\s+", " ", lowered).strip()
 
 
@@ -94,10 +96,10 @@ class EngagementStore:
             engagement.inbound_counts[normalized] = count
             engagement.recent_inbound.append(normalized)
             if len(engagement.recent_inbound) > MAX_RECENT:
-                engagement.recent_inbound.pop(0)
-            if len(engagement.inbound_counts) > MAX_RECENT:
                 oldest = engagement.recent_inbound.pop(0)
-                engagement.inbound_counts.pop(oldest, None)
+                engagement.inbound_counts[oldest] -= 1
+                if engagement.inbound_counts[oldest] == 0:
+                    del engagement.inbound_counts[oldest]
         return normalized, count
 
     def bump_auto_reply(self, merchant_id: str) -> int:

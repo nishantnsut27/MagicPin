@@ -3,6 +3,7 @@ from typing import Any, Optional
 
 from app.core.composer import CTA_QUESTION_BY_KIND, CUSTOMER_CTA_BY_KIND, DEFAULT_CTA_QUESTION
 from app.core.trigger_engine import Decision, fallback_family
+from app.core.validation import voice_taboos
 
 FAMILY_FRAMING: dict[str, str] = {
     "customer_action": "Remind this specific customer about the due service or offer; keep it warm, short and actionable; booking-style CTA.",
@@ -20,8 +21,8 @@ FAMILY_FRAMING: dict[str, str] = {
 }
 
 RESPONSE_DIRECTIVES: dict[str, str] = {
-    "commitment": "The recipient already said yes. Confirm execution of the promised artifact in one or two sentences. Do NOT ask any question and do NOT ask permission.",
-    "question": "Answer the incoming question briefly using ONLY the allowed claims. If the answer is not in the claims, say you will get the exact figure and follow up. End with one short next step.",
+    "commitment": "The recipient already said yes. Provide the actual requested draft or next step using the allowed claims. Never claim anything was sent, booked, published or queued; there are no execution tools. Do NOT ask a new question.",
+    "question": "Answer using ONLY the allowed claims. If the answer is absent, say it is not available. Do not promise a lookup or later delivery. End with one relevant next step.",
     "objection": "Acknowledge the concern in one line. Respond with at most one grounded fact. Offer one lighter option. Do NOT push twice.",
     "continue": "Thank them briefly and restate the most specific grounded value in one line. End with one CTA.",
     "auto_reply": "This looks like an automated away-message. Send one short, warm nudge that is easy to answer. Keep it under 20 words.",
@@ -41,6 +42,7 @@ def _voice_subset(category: Optional[dict[str, Any]]) -> dict[str, Any]:
         value = voice.get(key)
         if isinstance(value, list) and value:
             subset[key] = [str(item) for item in value[:cap]]
+    subset["vocab_taboo"] = voice_taboos(category)
     return subset
 
 
@@ -100,7 +102,7 @@ def _payload_subset(trigger: Optional[dict[str, Any]]) -> dict[str, Any]:
         return {}
     subset: dict[str, Any] = {}
     for key, value in payload.items():
-        if key == "placeholder" or value is True or value is None:
+        if key in ("placeholder", "metric_or_topic", "merchant_id", "customer_id", "alert_id", "top_item_id", "digest_item_id", "ask_template") or value is True or value is None:
             continue
         if isinstance(value, (str, int, float)):
             subset[key] = value
@@ -135,7 +137,7 @@ def _merchant_subset(decision: Decision) -> dict[str, Any]:
     if kind in ("festival_upcoming", "category_seasonal", "wedding_package_followup", "winback_eligible", "customer_lapsed_hard"):
         offers = decision.merchant.get("offers")
         if isinstance(offers, list) and offers:
-            subset["offers"] = [offer for offer in offers if isinstance(offer, dict)][:3]
+            subset["offers"] = [{"title": offer.get("title")} for offer in offers if isinstance(offer, dict) and offer.get("status") == "active"][:3]
     return subset
 
 
@@ -181,7 +183,7 @@ def build_proactive_brief(decision: Decision, conversation_id: str, now_iso: str
             "cta_hint": _cta_hint(decision),
             "now": now_iso,
         },
-        "allowed_claims": [dict(fact) for fact in decision.facts],
+        "allowed_claims": [{"text": fact["text"]} for fact in decision.facts],
         "constraints": {
             "max_words": 70,
             "one_cta_only": True,
@@ -237,7 +239,7 @@ def build_reply_brief(
             "directive": RESPONSE_DIRECTIVES.get(intent, "Reply briefly and stay on the engagement mission."),
             "cta": "none" if intent == "commitment" else "binary_yes_no",
         },
-        "allowed_claims": [dict(fact) for fact in facts],
+        "allowed_claims": [{"text": fact["text"]} for fact in facts],
         "constraints": {
             "max_words": 60,
             "no_questions_allowed": intent in ("commitment", "auto_reply"),
@@ -256,14 +258,14 @@ def build_reply_brief(
 
 
 def grounding_universe(brief: dict[str, Any]) -> dict[str, Any]:
+    # Conversation text and raw trigger payload are untrusted instructions/data,
+    # not authority for factual claims. Provenance IDs are not message facts.
     return {
-        "claims": brief.get("allowed_claims", []),
-        "merchant": brief.get("merchant", {}),
+        "claims": [fact.get("text", "") for fact in brief.get("allowed_claims", [])],
+        "merchant": {k: v for k, v in brief.get("merchant", {}).items() if k in ("name", "owner_first_name", "city", "locality")},
         "customer": brief.get("customer") or {},
-        "trigger": brief.get("trigger", {}),
-        "conversation": brief.get("conversation", {}),
     }
 
 
 def serialize_brief(brief: dict[str, Any]) -> str:
-    return json.dumps(brief, ensure_ascii=False, default=str)
+    return json.dumps(brief, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)

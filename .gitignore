@@ -3,3 +3,30 @@
 __pycache__/
 *.pyc
 .pytest_cache/
+
+# Local environment variants; retain the publishable, key-free template.
+.env.*
+!.env.example
+
+# One-off development tools and captured output, retained locally.
+# Runtime imports only app/ and run.py; these are not application dependencies.
+/_debug_facts.py
+/_inspect_quality.py
+/_sanity_humanize.py
+/_smoke_groq.py
+/_verify_fixes.py
+/_inspect_output.txt
+*.log
+
+# Test suite and related config — not needed for deployment.
+/tests/
+/pytest.ini
+/requirements-dev.txt
+
+
+# Local learning images and supporting generator/gallery.
+/images/
+
+# Ignore all markdown files except the main README.
+*.md
+!README.md

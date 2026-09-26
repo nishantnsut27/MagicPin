@@ -1,29 +1,41 @@
 from typing import Any, Literal, Optional, Union
 
-from pydantic import BaseModel, Field
+from datetime import datetime
+from pydantic import BaseModel, Field, field_validator
 
 
-class ContextPushRequest(BaseModel):
+class TimestampRequest(BaseModel):
+    @field_validator("now", "received_at", "delivered_at", check_fields=False)
+    @classmethod
+    def valid_timestamp(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                raise ValueError("timestamp must include timezone")
+        return value
+
+
+class ContextPushRequest(TimestampRequest):
     scope: str
-    context_id: str = Field(min_length=1)
-    version: int
+    context_id: str = Field(min_length=1, max_length=512, pattern=r"\S")
+    version: int = Field(strict=True, ge=0)
     payload: dict[str, Any]
     delivered_at: Optional[str] = None
 
 
-class TickRequest(BaseModel):
+class TickRequest(TimestampRequest):
     now: str
     available_triggers: list[str] = Field(default_factory=list)
 
 
-class ReplyRequest(BaseModel):
-    conversation_id: str = Field(min_length=1)
+class ReplyRequest(TimestampRequest):
+    conversation_id: str = Field(min_length=1, max_length=512, pattern=r"\S")
     merchant_id: Optional[str] = None
     customer_id: Optional[str] = None
     from_role: str
-    message: str
+    message: str = Field(min_length=1, max_length=20000)
     received_at: Optional[str] = None
-    turn_number: int = 1
+    turn_number: int = Field(default=1, strict=True, ge=1)
 
 
 class ContextAccepted(BaseModel):
