@@ -30,3 +30,9 @@ __pycache__/
 # Ignore all markdown files except the main README.
 *.md
 !README.md
+
+# Local judge dry-run harness; holds a personal LLM API key and is never
+# used by the deployed app. NOTE: already tracked in git, so `git rm --cached
+# judge_simulator.py` is also required before this entry takes effect.
+/judge_simulator.py
+

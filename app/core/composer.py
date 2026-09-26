@@ -1,7 +1,9 @@
 import re
 from typing import Any, Optional
 
+from app.core.language import resolve_active_language
 from app.core.trigger_engine import Decision
+from app.core.validation import safe_public_text
 
 ARTIFACT_BY_KIND: dict[str, str] = {
     "recall_due": "recall reminder",
@@ -88,13 +90,75 @@ def _merchant_identity(merchant: Optional[dict[str, Any]]) -> dict[str, Any]:
     return identity if isinstance(identity, dict) else {}
 
 
-def _prefers_hinglish(merchant: Optional[dict[str, Any]], customer: Optional[dict[str, Any]]) -> bool:
-    # The recipient's explicit preference overrides the merchant/category voice.
-    preference = ((customer or {}).get("identity") or {}).get("language_pref")
-    languages = [preference] if preference else _merchant_identity(merchant).get("languages", [])
-    if isinstance(languages, str):
-        languages = [languages]
-    return any(re.search(r"\b(hi|hindi|hinglish)\b", str(language), re.I) for language in (languages or []))
+def _public_name(value: Any) -> str:
+    # Context-supplied names are untrusted data; only safe names reach a body.
+    name = str(value or "").strip()
+    return name if name and safe_public_text(name) else ""
+
+
+def _active_offer_titles(merchant: Optional[dict[str, Any]], category: Optional[dict[str, Any]]) -> list[str]:
+    offers = (merchant or {}).get("offers") or []
+    titles: list[str] = []
+    if not isinstance(offers, list):
+        return titles
+    for offer in offers:
+        if not isinstance(offer, dict) or offer.get("status") != "active":
+            continue
+        title = _public_name(offer.get("title"))
+        if title and safe_public_text(title, category):
+            titles.append(title)
+        if len(titles) >= 3:
+            break
+    return titles
+
+
+def _no_facts_commitment_body(
+    merchant: Optional[dict[str, Any]],
+    category: Optional[dict[str, Any]],
+    customer: Optional[dict[str, Any]],
+    conversation: Any,
+    hinglish: bool,
+) -> str:
+    # No-facts commitment: there is no draft to hand over yet, so the grounded
+    # next step is to ask for the minimum missing information (the topic),
+    # offering the merchant's actual active offers as concrete options. Nothing
+    # is invented: every name and offer title comes from the pushed context.
+    if conversation.send_as == "merchant_on_behalf":
+        customer_name = _public_name(((customer or {}).get("identity") or {}).get("name"))
+        business = _public_name(_merchant_identity(merchant).get("name")) or ("business" if hinglish else "the business")
+        if hinglish:
+            return (f"Bilkul{', ' + customer_name if customer_name else ''}. "
+                    f"Batayein kya book ya confirm karna hai; arrangements {business} se seedhe confirm kijiye.")
+        return (f"Happy to help{', ' + customer_name if customer_name else ''}. "
+                f"Tell me what you'd like to book or confirm, and please confirm arrangements directly with {business}.")
+    owner = _public_name(_merchant_identity(merchant).get("owner_first_name"))
+    vocative = f", {owner}" if owner else ""
+    titles = _active_offer_titles(merchant, category)
+    if titles:
+        listed = "; ".join(titles)
+        if hinglish:
+            return (f"Perfect{vocative}. Yeh raha agla step: batayein kaunsa offer feature karein — "
+                    f"aapke active offers: {listed} — taaki main sahi draft taiyaar kar sakun.")
+        return (f"Perfect{vocative}. Here is the next step: tell me which offer to feature — "
+                f"your active ones: {listed} — so I can prepare the right draft.")
+    if hinglish:
+        return (f"Perfect{vocative}. Yeh raha agla step: batayein kaunsi service ya business update "
+                f"feature karni hai taaki main sahi draft taiyaar kar sakun.")
+    return (f"Perfect{vocative}. Here is the next step: tell me which service or business update "
+            f"to feature so I can prepare the right draft.")
+
+
+def _prefers_hinglish(
+    merchant: Optional[dict[str, Any]],
+    customer: Optional[dict[str, Any]],
+    incoming_message: str = "",
+    conversation: Any = None,
+) -> bool:
+    # Supported languages (merchant.identity.languages) are capability, not a
+    # standing Hinglish instruction. The active language is resolved per turn:
+    # explicit customer preference first, then the current message language,
+    # then the conversation's established language, then merchant languages.
+    return resolve_active_language(merchant, customer, incoming_message, conversation) == "hinglish"
 
 
 def _salutation(decision: Decision) -> str:
@@ -220,7 +284,7 @@ class FallbackComposer:
     ) -> dict[str, Any]:
         first_fact = str(facts[0].get("text", "")).strip() if facts else ""
         artifact = ARTIFACT_BY_KIND.get(str(conversation.meta.get("kind", "")), "follow-up")
-        hinglish = _prefers_hinglish(merchant, customer)
+        hinglish = _prefers_hinglish(merchant, customer, incoming_message, conversation)
         if intent == "commitment":
             if facts:
                 draft = ". ".join(f["text"] for f in facts[:2])
@@ -230,8 +294,7 @@ class FallbackComposer:
                     body = (f"Aapke next step ki details: {draft}. Arrangements seedhe business se confirm kijiye." if hinglish
                             else f"Here are the details for your next step: {draft}. Please confirm arrangements directly with the business.")
             else:
-                body = ("Aapke next step ke liye, service ya business update share kijiye taaki main sahi draft taiyaar kar sakun." if hinglish
-                        else "Here is the next step: share the service or business update you want to work on so I can prepare the right draft.")
+                body = _no_facts_commitment_body(merchant, category, customer, conversation, hinglish)
             return {"action": "send", "body": body, "cta": "none", "rationale": "honoring acceptance with an actual draft or concrete next step"}
 
         if intent == "hostile":

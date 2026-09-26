@@ -14,6 +14,7 @@ from app.core.brief import (
     serialize_brief,
 )
 from app.core.composer import FallbackComposer
+from app.core.language import language_directive
 from app.core.trigger_engine import Decision
 from app.core.validation import (
     MAX_GROQ_BODY_CHARS,
@@ -112,6 +113,10 @@ class GroqComposer:
             facts, incoming_message, auto_reply_streak,
         )
         brief["response"]["cta"] = envelope["cta"]
+        # The active language is resolved deterministically before generation;
+        # the LLM receives it explicitly instead of guessing from the voice.
+        brief["constraints"]["language"] = language_directive(
+            merchant, customer, incoming_message, conversation)
         candidate = self._generate(brief, deadline=deadline, cacheable=False)
         if candidate is None:
             return envelope
