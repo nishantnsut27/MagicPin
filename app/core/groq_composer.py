@@ -1,11 +1,14 @@
 import hashlib
+import inspect
 import json
+import logging
 import threading
 import time
 from collections import Counter, OrderedDict
 from typing import Any, Optional
 
 MAX_BRIEF_CACHE_KEYS = 200
+logger = logging.getLogger("vera.composer")
 
 from app.core.brief import (
     build_proactive_brief,
@@ -18,6 +21,7 @@ from app.core.language import language_directive
 from app.core.trigger_engine import Decision
 from app.core.validation import (
     MAX_GROQ_BODY_CHARS,
+    extract_urls,
     find_taboo,
     safe_public_text, unsupported_claims, valid_cta_body, fabricated_execution,
 )
@@ -37,7 +41,7 @@ SYSTEM_PROMPT = (
     "STYLE: Follow the supplied category voice exactly: tone, register, salutation, allowed "
     "vocabulary, code-mixing. Avoid every taboo term.\n"
     "OBJECTIVE: Produce one useful, natural, specific message that follows the supplied "
-    "engagement strategy and CTA. Concise. One CTA maximum. No URLs.\n"
+    "engagement strategy and CTA. Concise. One CTA maximum. Do not invent URLs; only use a URL if it appears verbatim in allowed_claims.\n"
     "OUTPUT: Return ONLY a JSON object: {\"body\": \"<the message>\", \"rationale\": \"<one "
     "short observable sentence describing what the message does>\"}."
 )
@@ -46,14 +50,34 @@ GENERATE_REPLY_INTENTS = {"commitment", "question", "objection", "continue"}
 
 
 class GroqComposer:
-    def __init__(self, client: Any, fallback: Optional[FallbackComposer] = None) -> None:
+    def __init__(
+        self,
+        client: Any,
+        fallback: Optional[FallbackComposer] = None,
+        max_concurrency: int = 3,
+    ) -> None:
         self.client = client
         self.fallback = fallback or FallbackComposer()
         self._brief_cache: OrderedDict[str, dict[str, str]] = OrderedDict()
         self._lock = threading.Lock()
-        self._inflight = threading.BoundedSemaphore(1)
+        self._max_concurrency = max(1, min(8, int(max_concurrency)))
+        self._inflight = threading.BoundedSemaphore(self._max_concurrency)
         self._epoch = 0
         self.metrics: Counter[str] = Counter()
+        self._client_accepts_deadline = self._supports_deadline(client)
+
+    @staticmethod
+    def _supports_deadline(client: Any) -> bool:
+        fn = getattr(client, "complete_json", None)
+        if fn is None:
+            return False
+        try:
+            sig = inspect.signature(fn)
+            return "deadline" in sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+            )
+        except (TypeError, ValueError):
+            return False
 
     def clear(self, *, reset_metrics: bool = True) -> None:
         with self._lock:
@@ -117,7 +141,10 @@ class GroqComposer:
         # the LLM receives it explicitly instead of guessing from the voice.
         brief["constraints"]["language"] = language_directive(
             merchant, customer, incoming_message, conversation)
-        candidate = self._generate(brief, deadline=deadline, cacheable=False)
+        if getattr(conversation, "meta", None) and conversation.meta.get("is_final_turn"):
+            brief["constraints"]["final_turn"] = True
+            brief["response"]["directive"] += " This is the final turn; close politely and concisely."
+        candidate = self._generate(brief, deadline=deadline, cacheable=True)
         if candidate is None:
             return envelope
         envelope["body"] = candidate["body"]
@@ -142,8 +169,19 @@ class GroqComposer:
         done = threading.Event()
         results: list[Any] = []
         def call() -> None:
+            call_deadline = time.monotonic() + budget
             try:
-                results.append(self.client.complete_json(SYSTEM_PROMPT, serialize_brief(brief), temperature=0.0))
+                if self._client_accepts_deadline:
+                    results.append(
+                        self.client.complete_json(
+                            SYSTEM_PROMPT,
+                            serialize_brief(brief),
+                            temperature=0.0,
+                            deadline=call_deadline,
+                        )
+                    )
+                else:
+                    results.append(self.client.complete_json(SYSTEM_PROMPT, serialize_brief(brief), temperature=0.0))
             except Exception:
                 results.append(None)
             finally:
@@ -182,13 +220,15 @@ class GroqComposer:
         if not isinstance(rationale, str) or not rationale.strip():
             rationale = "Grounded message realized from the supplied context."
         rationale = rationale.strip()[:300]
-        if not safe_public_text(body, brief.get("category")) or not safe_public_text(rationale):
+        grounding = grounding_universe(brief)
+        allowed_urls = extract_urls(grounding)
+        if not safe_public_text(body, brief.get("category"), allowed_urls=allowed_urls) or not safe_public_text(rationale):
             return None
         voice = (brief.get("category") or {}).get("voice") or {}
         taboo_terms = voice.get("vocab_taboo") or []
         if taboo_terms and find_taboo(body, taboo_terms):
             return None
-        if unsupported_claims(body, grounding_universe(brief)) or fabricated_execution(body):
+        if unsupported_claims(body, grounding) or fabricated_execution(body):
             return None
         cta = (brief.get("response") or brief.get("strategy") or {}).get("cta", "none")
         if not valid_cta_body(body, cta):
