@@ -32,8 +32,35 @@ LEAKAGE_TERMS = (
 MAX_GROQ_BODY_CHARS = 600
 
 
-def strip_urls(text: str) -> str:
-    cleaned = URL_PATTERN.sub("", text or "")
+def extract_urls(value: Any) -> set[str]:
+    urls: set[str] = set()
+    for text in collect_strings(value):
+        for match in URL_PATTERN.findall(text):
+            cleaned = match.rstrip(".,;:!?)\"'")
+            if cleaned:
+                urls.add(cleaned.lower())
+    return urls
+
+
+def _has_disallowed_url(text: str, allowed_urls: Iterable[str] | None = None) -> bool:
+    matches = URL_PATTERN.findall(text or "")
+    if not matches:
+        return False
+    allowed = {str(u).strip().rstrip(".,;:!?)\"'").lower() for u in (allowed_urls or ()) if str(u).strip()}
+    for match in matches:
+        cleaned = match.rstrip(".,;:!?)\"'").lower()
+        if cleaned not in allowed:
+            return True
+    return False
+
+
+def strip_urls(text: str, allowed_urls: Iterable[str] | None = None) -> str:
+    allowed = {str(u).strip().rstrip(".,;:!?)\"'").lower() for u in (allowed_urls or ()) if str(u).strip()}
+    def _replace(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        cleaned = raw.rstrip(".,;:!?)\"'").lower()
+        return raw if cleaned in allowed else ""
+    cleaned = URL_PATTERN.sub(_replace, text or "")
     return re.sub(r"\s{2,}", " ", cleaned).replace(" ,", ",").strip(" ,")
 
 
@@ -146,9 +173,11 @@ def voice_taboos(category: Any) -> list[str]:
     return terms
 
 
-def safe_public_text(text: str, category: Any = None) -> bool:
+def safe_public_text(text: str, category: Any = None, allowed_urls: Iterable[str] | None = None) -> bool:
     return bool(text.strip()) and not (
-        find_leakage(text) or find_taboo(text, voice_taboos(category)) or URL_PATTERN.search(text)
+        find_leakage(text)
+        or find_taboo(text, voice_taboos(category))
+        or _has_disallowed_url(text, allowed_urls)
         or any(ord(c) < 32 and c not in "\n\t" for c in text)
     )
 
@@ -182,6 +211,44 @@ def _dates(text: str) -> set[tuple[int, int, int | None]]:
     return dates
 
 
+_HARMLESS_EXPR = re.compile(
+    r"\b(?:"
+    r"(?:1|2|5|10|15|20|30)\s*(?:min(?:ute)?s?|sec(?:ond)?s?)|"
+    r"(?:24|48)\s*(?:h|hrs?|hours?|-hour)|"
+    r"(?:1|2|3|7|14|30)\s*(?:day|days|-day)|"
+    r"(?:1|2|3)\s*(?:step|steps|option|options|line|lines|minute|minutes)|"
+    r"(?:1st|2nd|3rd)"
+    r")\b",
+    re.I,
+)
+
+
+def _strip_harmless_expressions(text: str) -> str:
+    return _HARMLESS_EXPR.sub(" ", text or "")
+
+
+def _percentage_values(text: str) -> set[str]:
+    found = re.findall(r"([-+]?\d+(?:,\d{3})*(?:\.\d+)?)\s*(?:%|percent)", text, re.I)
+    return {_number(v) for v in found if v}
+
+
+def _currency_values(text: str) -> set[str]:
+    found = re.findall(r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)|([\d,]+(?:\.\d+)?)\s*(?:rupees|INR)", text, re.I)
+    return {_number(next((v for v in f if v), "")) if isinstance(f, tuple) else _number(f) for f in found}
+
+
+def _ratio_to_percent_values(grounding: Any) -> set[str]:
+    values: set[str] = set()
+    for n in extract_numbers(grounding):
+        try:
+            d = Decimal(n.replace(",", ""))
+            if Decimal("0") < abs(d) < Decimal("1"):
+                values.add(_number(str(d * 100)))
+        except InvalidOperation:
+            pass
+    return values
+
+
 def unsupported_claims(text: str, grounding: Any) -> bool:
     """Conservative numeric/date checks; this is not a semantic entailment proof."""
     source = " ".join(collect_strings(grounding))
@@ -195,17 +262,18 @@ def unsupported_claims(text: str, grounding: Any) -> bool:
         if _MONTHS.index(m[:3].lower()) + 1 not in source_months:
             return True
     # Currency and percentage values cannot borrow unrelated numbers or years.
-    for pattern in (r"(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)|([\d,]+(?:\.\d+)?)\s*(?:rupees|INR)",
-                    r"([-+]?\d+(?:\.\d+)?)\s*(?:%|percent)"):
-        def values(s: str) -> set[str]:
-            found = re.findall(pattern, s, re.I)
-            return {_number(next((v for v in f if v), "")) if isinstance(f, tuple) else _number(f) for f in found}
-        if values(text) - values(source):
-            return True
-    # Humanized dates may remove zero padding; normalize before comparison.
+    if _currency_values(text) - _currency_values(source):
+        return True
+    source_percents = _percentage_values(source) | _ratio_to_percent_values(grounding)
+    if _percentage_values(text) - source_percents:
+        return True
+    # Strip harmless conversational duration/step idioms before general number check
+    # (currency and percentage checks above already ran on the full text).
+    cleaned_text = _strip_harmless_expressions(text)
     supported = {_number(n) for n in extract_numbers(grounding)}
+    supported.update(source_percents)
     supported.update(str(x) for date in dates for x in date if x is not None)
-    return bool({_number(n) for n in extract_numbers(text)} - supported)
+    return bool({_number(n) for n in extract_numbers(cleaned_text)} - supported)
 
 
 def valid_cta_body(body: str, cta: str) -> bool:
