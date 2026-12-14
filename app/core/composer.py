@@ -368,7 +368,29 @@ class FallbackComposer:
                 "rationale": "answering without inventing specifics absent context",
             }
 
+        if intent == "unknown":
+            body = (
+                "Maaf kijiye, main clearly samajh nahi payi. Kya aap batayenge ki aap kis offer ya business update ke baare mein baat kar rahe hain?"
+                if hinglish
+                else "Sorry, I didn't quite catch that. Could you share which offer or business update you'd like to discuss?"
+            )
+            return {
+                "action": "send",
+                "body": body,
+                "cta": "open_ended",
+                "rationale": "clarifying an ambiguous message instead of assuming continuation",
+            }
+
+        is_final_turn = bool(getattr(conversation, "meta", None) and conversation.meta.get("is_final_turn"))
         core = f"{first_fact[0].upper() + first_fact[1:]}." if first_fact else "Back to the point: I have something concrete for you."
+        if is_final_turn:
+            return {
+                "action": "send",
+                "body": (f"Aapke samay ke liye shukriya. {core} Jab bhi tayyar hon, batayiega." if hinglish
+                         else f"Thanks for your time. {core} Reach out whenever you're ready to take the next step."),
+                "cta": "none",
+                "rationale": "graceful final-turn closing with grounded context",
+            }
         return {
             "action": "send",
             "body": (f"Aapke message ke liye shukriya. {core} Shall I go ahead?" if hinglish
