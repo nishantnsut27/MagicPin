@@ -2,9 +2,10 @@
 import json
 import logging
 import time
+import uuid
 from typing import Any, Optional
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -23,6 +24,23 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     state = AppState(settings)
     app = FastAPI(title="Vera Engagement Engine")
     app.state.vera = state
+
+    @app.middleware("http")
+    async def request_tracing(request: Request, call_next: Any) -> Any:
+        request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
+        start = time.monotonic()
+        response = await call_next(request)
+        latency_ms = (time.monotonic() - start) * 1000.0
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "http_request id=%s method=%s path=%s status=%d latency_ms=%.1f",
+            request_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+            latency_ms,
+        )
+        return response
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request_handler(request: Any, exc: RequestValidationError) -> JSONResponse:
@@ -77,7 +95,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
 
     @app.get("/v1/metadata")
     async def metadata() -> Any:
-        actual_model = settings.groq_model if hasattr(state.composer, "client") else "deterministic-fallback"
+        if hasattr(state.composer, "client"):
+            actual_model = settings.groq_model
+            if getattr(state, "jev_client", None) is not None and state.jev_client.is_configured:
+                actual_model = f"{settings.groq_model}+{settings.jev_model}"
+        else:
+            actual_model = "deterministic-fallback"
         return schemas.MetadataResponse(team_name=settings.team_name, team_members=list(settings.team_members),
             model=actual_model, approach=settings.approach, contact_email=settings.contact_email,
             version=settings.app_version, submitted_at=settings.submitted_at)

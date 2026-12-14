@@ -14,9 +14,10 @@ from app.core.composer import FallbackComposer
 from app.core.groq_composer import GroqComposer
 from app.core.reply_engine import ReplyEngine
 from app.core.trigger_engine import TriggerEngine
-from app.core.validation import safe_public_text, sanitize_tick_actions
+from app.core.validation import extract_urls, safe_public_text, sanitize_tick_actions
 from app.schemas import Action
 from app.services.groq import GroqClient
+from app.services.jev import JevClient
 from app.stores.context_store import ContextStore
 from app.stores.conversation_store import Conversation, ConversationStore
 from app.stores.engagement_store import EngagementStore
@@ -25,10 +26,27 @@ logger = logging.getLogger("vera")
 
 
 def build_composer(settings: Settings) -> Any:
-    if settings.composer_backend == "groq" and settings.groq_api_key:
-        return GroqComposer(GroqClient(api_key=settings.groq_api_key, model=settings.groq_model,
-            base_url=settings.groq_base_url, timeout_seconds=settings.groq_timeout_seconds))
+    if settings.composer_backend == "groq" and settings.groq_api_keys:
+        return GroqComposer(
+            GroqClient(
+                api_keys=settings.groq_api_keys,
+                model=settings.groq_model,
+                base_url=settings.groq_base_url,
+                timeout_seconds=settings.groq_timeout_seconds,
+            ),
+            max_concurrency=settings.groq_max_concurrency,
+        )
     return FallbackComposer()
+
+
+def build_jev_client(settings: Settings) -> JevClient:
+    return JevClient(
+        api_key=settings.openrouter_api_key,
+        model=settings.jev_model,
+        base_url=settings.openrouter_base_url,
+        timeout_seconds=settings.jev_timeout_seconds,
+        enabled=settings.jev_enabled,
+    )
 
 
 class EngagementService:
@@ -41,9 +59,17 @@ class EngagementService:
         self.conversations = ConversationStore()
         self.engagements = EngagementStore()
         self.composer = build_composer(settings)
+        self.jev_client = build_jev_client(settings)
         self.trigger_engine = TriggerEngine(self.contexts, self.conversations, self.engagements, settings)
-        self.reply_engine = ReplyEngine(self.contexts, self.conversations, self.engagements, self.composer,
-            lock=self.lock, revision=lambda: self.revision)
+        self.reply_engine = ReplyEngine(
+            self.contexts,
+            self.conversations,
+            self.engagements,
+            self.composer,
+            lock=self.lock,
+            revision=lambda: self.revision,
+            jev_client=self.jev_client,
+        )
         self._reservations: dict[tuple[str, str | None], object] = {}
         self.metrics: Counter[str] = Counter()
 
@@ -80,7 +106,13 @@ class EngagementService:
                 try:
                     raw = self.composer.compose_proactive(decision, cid, now, deadline=deadline)
                     clean = sanitize_tick_actions([raw], 1)
-                    if not clean or not safe_public_text(clean[0]["body"], decision.category):
+                    allowed_urls = extract_urls({
+                        "facts": decision.facts,
+                        "merchant": decision.merchant,
+                        "category": decision.category or {},
+                        "customer": decision.customer or {},
+                    })
+                    if not clean or not safe_public_text(clean[0]["body"], decision.category, allowed_urls=allowed_urls):
                         self.metrics["unsafe_action"] += 1
                         continue
                     item = clean[0]
