@@ -77,7 +77,7 @@ class GroqClient:
     """OpenAI-compatible Groq client with sequential multi-key failover.
 
     Accepts either a single `api_key` (backward-compatible) or `api_keys`
-    (Primary -> Secondary -> Tertiary). Credentials are never logged.
+    (Primary -> Secondary failover). Credentials are never logged.
     """
 
     def __init__(

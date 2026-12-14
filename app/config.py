@@ -14,7 +14,6 @@ class Settings:
     groq_base_url: str
     groq_timeout_seconds: float
     groq_api_key_2: str = field(default="", repr=False)
-    groq_api_key_3: str = field(default="", repr=False)
     groq_max_concurrency: int = 3
     openrouter_api_key: str = field(default="", repr=False)
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
@@ -36,7 +35,7 @@ class Settings:
     def groq_api_keys(self) -> tuple[str, ...]:
         seen: set[str] = set()
         keys: list[str] = []
-        for candidate in (self.groq_api_key, self.groq_api_key_2, self.groq_api_key_3):
+        for candidate in (self.groq_api_key, self.groq_api_key_2):
             value = (candidate or "").strip()
             if value and value not in seen:
                 seen.add(value)
@@ -89,7 +88,6 @@ def load_settings() -> Settings:
         environment=_env("VERA_ENV", "development"),
         groq_api_key=_env("GROQ_API_KEY", ""),
         groq_api_key_2=_env("GROQ_API_KEY_2", ""),
-        groq_api_key_3=_env("GROQ_API_KEY_3", ""),
         groq_model=_env("GROQ_MODEL", "openai/gpt-oss-120b"),
         groq_base_url=_env("GROQ_BASE_URL", "https://api.groq.com/openai/v1"),
         groq_timeout_seconds=float(_env("GROQ_TIMEOUT_SECONDS", "6.0")),
