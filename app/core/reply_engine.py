@@ -296,7 +296,7 @@ def classify_intent_with_confidence(
         return "commitment", True
     if QUESTION_PATTERN.search(message) or re.match(r"\s*(who|which|kitna|kitne|kab|kaise|kya|kyu|kyun)\b", normalized):
         return "question", True
-    if normalized in CONTINUE_ACK_PATTERNS or has(CONTINUE_ACK_PATTERNS):
+    if normalized in CONTINUE_ACK_PATTERNS or (len(normalized.split()) <= 4 and has(CONTINUE_ACK_PATTERNS)):
         return "continue", True
     return "unknown", False
 
@@ -329,15 +329,6 @@ def gather_context_facts(
         facts.append({"text": cleaned, "source": source})
 
     merchant = merchant or {}
-    identity = merchant.get("identity") or {}
-    if isinstance(identity, dict):
-        name = str(identity.get("name") or "").strip()
-        locality = str(identity.get("locality") or "").strip()
-        city = str(identity.get("city") or "").strip()
-        if name:
-            place = ", ".join(p for p in (locality, city) if p)
-            add(f"business name is {name}" + (f" in {place}" if place else ""), "merchant.identity")
-
     offers = merchant.get("offers") or []
     if isinstance(offers, list):
         for offer in offers:
@@ -346,7 +337,7 @@ def gather_context_facts(
             title = str(offer.get("title") or "").strip()
             if title:
                 add(f"active offer: {title}", "merchant.offers")
-            if len(facts) >= 4:
+            if len(facts) >= 3:
                 break
 
     perf = merchant.get("performance") or {}
@@ -360,6 +351,15 @@ def gather_context_facts(
             if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
                 add(f"{int(val) if float(val).is_integer() else val} {label}", f"merchant.performance.{key}")
                 break
+
+    identity = merchant.get("identity") or {}
+    if isinstance(identity, dict):
+        name = str(identity.get("name") or "").strip()
+        locality = str(identity.get("locality") or "").strip()
+        city = str(identity.get("city") or "").strip()
+        if name:
+            place = ", ".join(p for p in (locality, city) if p)
+            add(f"business name is {name}" + (f" in {place}" if place else ""), "merchant.identity")
 
     if customer and isinstance(customer, dict):
         c_ident = customer.get("identity") or {}
