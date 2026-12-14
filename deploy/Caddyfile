@@ -1,0 +1,14 @@
+# Replace {$VERA_DOMAIN} or set VERA_DOMAIN in the environment before starting Caddy.
+# Automatic Let's Encrypt HTTPS is provisioned for this domain.
+{$VERA_DOMAIN} {
+    encode gzip zstd
+    reverse_proxy 127.0.0.1:8000 {
+        health_uri /v1/healthz
+        health_interval 30s
+        health_timeout 3s
+    }
+    log {
+        output stdout
+        format console
+    }
+}
